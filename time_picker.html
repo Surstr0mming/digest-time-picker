@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
+  <link rel="preconnect" href="https://telegram.org" crossorigin>
+  <link rel="dns-prefetch" href="//telegram.org">
   <title>Вибір часу надсилання дайджесту</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
@@ -175,9 +177,9 @@
       const MINUTE_WHEEL_THRESHOLD = 35;
       const MINUTE_WHEEL_COOLDOWN_MS = 45;
       const MINUTE_WHEEL_MAX_STEPS = 2;
-      const HOUR_WHEEL_CYCLES = 9;
+      const HOUR_WHEEL_CYCLES = 5;
       const HOUR_WHEEL_CENTER_CYCLE = Math.floor(HOUR_WHEEL_CYCLES / 2);
-      const MINUTE_WHEEL_CYCLES = 9;
+      const MINUTE_WHEEL_CYCLES = 5;
       const MINUTE_WHEEL_CENTER_CYCLE = Math.floor(MINUTE_WHEEL_CYCLES / 2);
       const DRAG_SETTLE_DELAY_MS = 150;
       const selectedTime = document.getElementById('selectedTime');
@@ -189,6 +191,8 @@
       let selectedMinute = 30;
       const scrollTimers = new WeakMap();
       const wheelStates = new WeakMap();
+      const wheelItems = new WeakMap();
+      const lastSelectedIndices = new WeakMap();
 
       function pad(value) { return String(value).padStart(2, '0'); }
 
@@ -208,18 +212,39 @@
         container.replaceChildren(fragment);
       }
 
+      function cacheWheelItems(wheel) {
+        wheelItems.set(wheel, Array.from(wheel.querySelectorAll('.wheel-item')));
+      }
+
+      // Update only the old and new visible neighborhood instead of walking
+      // hundreds of off-screen rows on every scroll event. This matters on
+      // Telegram Desktop's embedded WebView.
       function updateSelection(wheel, selectedIndex) {
-        const items = wheel.querySelectorAll('.wheel-item');
-        items.forEach((item, index) => {
-          const distance = Math.abs(index - selectedIndex);
-          item.classList.toggle('active', distance === 0);
-          item.classList.toggle('near', distance === 1);
-          item.setAttribute('aria-selected', distance === 0 ? 'true' : 'false');
-        });
+        const items = wheelItems.get(wheel) || [];
+        const previousIndex = lastSelectedIndices.get(wheel);
+
+        if (Number.isInteger(previousIndex)) {
+          for (let index = previousIndex - 1; index <= previousIndex + 1; index += 1) {
+            const item = items[index];
+            if (!item) continue;
+            item.classList.remove('active', 'near');
+            item.setAttribute('aria-selected', 'false');
+          }
+        }
+
+        for (let index = selectedIndex - 1; index <= selectedIndex + 1; index += 1) {
+          const item = items[index];
+          if (!item) continue;
+          item.classList.toggle('active', index === selectedIndex);
+          item.classList.toggle('near', index !== selectedIndex);
+          item.setAttribute('aria-selected', index === selectedIndex ? 'true' : 'false');
+        }
+
+        lastSelectedIndices.set(wheel, selectedIndex);
       }
 
       function readWheelIndex(wheel) {
-        const items = wheel.querySelectorAll('.wheel-item');
+        const items = wheelItems.get(wheel) || [];
         const rawIndex = Math.round(wheel.scrollTop / ITEM_HEIGHT);
         return Math.max(0, Math.min(items.length - 1, rawIndex));
       }
@@ -280,7 +305,7 @@
           return state.targetIndex === null ? readWheelIndex(wheel) : state.targetIndex;
         }
 
-        function moveTo(index, behavior = 'smooth') {
+        function moveTo(index, behavior = 'auto') {
           const adjustedIndex = cyclic ? recenteredIndex(index) : index;
           const wasRecentered = cyclic && adjustedIndex !== index;
           const nextIndex = cyclic
@@ -414,8 +439,30 @@
           if (event.key === 'End') next = cyclic
             ? centerCycle * cycleSize + maxValue - 1
             : maxValue - 1;
-          moveTo(next);
+          moveTo(next, 'auto');
         });
+
+        // Read the exact row visible in the selection band immediately before
+        // sending data to Telegram. This prevents a delayed scroll event or
+        // WebView momentum from submitting an older target value.
+        function syncVisibleValue() {
+          if (scrollTimers.has(wheel)) {
+            clearTimeout(scrollTimers.get(wheel));
+          }
+          let index = readWheelIndex(wheel);
+          const adjustedIndex = recenteredIndex(index);
+          if (adjustedIndex !== index) {
+            index = adjustedIndex;
+          }
+          state.targetIndex = index;
+          wheel.scrollTo({ top: index * ITEM_HEIGHT, behavior: 'auto' });
+          updateSelection(wheel, index);
+          const value = logicalValue(index);
+          onChange(value);
+          return value;
+        }
+
+        return { syncVisibleValue };
       }
 
       // Repeated hour cycles create a seamless 01–24–01 wheel.
@@ -423,7 +470,9 @@
       createItems(document.getElementById('hourList'), 24, HOUR_WHEEL_CYCLES, 1);
       // Repeated minute cycles create a seamless 00–59–00 wheel.
       createItems(document.getElementById('minuteList'), 60, MINUTE_WHEEL_CYCLES);
-      attachWheel(hourWheel, 24, value => { selectedHour = value % 24; updateDisplay(); }, {
+      cacheWheelItems(hourWheel);
+      cacheWheelItems(minuteWheel);
+      const hourController = attachWheel(hourWheel, 24, value => { selectedHour = value % 24; updateDisplay(); }, {
         wheelThreshold: HOUR_WHEEL_THRESHOLD,
         wheelCooldown: HOUR_WHEEL_COOLDOWN_MS,
         dragSensitivity: 1,
@@ -431,7 +480,7 @@
         centerCycle: HOUR_WHEEL_CENTER_CYCLE,
         valueOffset: 1,
       });
-      attachWheel(minuteWheel, 60, value => { selectedMinute = value; updateDisplay(); }, {
+      const minuteController = attachWheel(minuteWheel, 60, value => { selectedMinute = value; updateDisplay(); }, {
         wheelThreshold: MINUTE_WHEEL_THRESHOLD,
         wheelCooldown: MINUTE_WHEEL_COOLDOWN_MS,
         maxStepsPerEvent: MINUTE_WHEEL_MAX_STEPS,
@@ -469,7 +518,9 @@
           status.textContent = 'Відкрийте мініпрограму через кнопку в Telegram.';
           return;
         }
-        const value = `${pad(selectedHour)}:${pad(selectedMinute)}`;
+        const exactHour = hourController.syncVisibleValue() % 24;
+        const exactMinute = minuteController.syncVisibleValue();
+        const value = `${pad(exactHour)}:${pad(exactMinute)}`;
         saveButton.disabled = true;
         saveButton.textContent = 'Збереження…';
         status.textContent = `Зберігаємо ${value}`;
