@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="color-scheme" content="dark light">
+  <title>Вибір часу доставки</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: var(--tg-theme-bg-color, #111820);
+      --surface: var(--tg-theme-secondary-bg-color, #1b2632);
+      --text: var(--tg-theme-text-color, #f4f6f8);
+      --muted: var(--tg-theme-hint-color, #8593a3);
+      --accent: var(--tg-theme-button-color, #3390ec);
+      --accent-text: var(--tg-theme-button-text-color, #ffffff);
+      --line: rgba(255,255,255,.10);
+      --wheel-height: 240px;
+      --item-height: 48px;
+    }
+
+    * { box-sizing: border-box; }
+
+    html, body { margin: 0; min-height: 100%; background: var(--bg); color: var(--text); }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      padding: max(22px, env(safe-area-inset-top)) 18px max(20px, env(safe-area-inset-bottom));
+      -webkit-font-smoothing: antialiased;
+      user-select: none;
+    }
+
+    .app { width: min(100%, 480px); margin: 0 auto; }
+    .eyebrow { color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
+    h1 { margin: 8px 0 7px; font-size: 25px; line-height: 1.15; font-weight: 750; letter-spacing: -.035em; }
+    .subtitle { color: var(--muted); font-size: 14px; line-height: 1.45; }
+
+    .time-card {
+      margin-top: 26px;
+      border: 1px solid var(--line);
+      border-radius: 24px;
+      padding: 20px 14px 17px;
+      background: color-mix(in srgb, var(--surface) 88%, transparent);
+      box-shadow: 0 18px 45px rgba(0,0,0,.18);
+    }
+    .selected-label { color: var(--muted); text-align: center; font-size: 12px; font-weight: 650; letter-spacing: .09em; text-transform: uppercase; }
+    .selected-time { text-align: center; font-size: 42px; font-weight: 750; letter-spacing: -.055em; margin: 3px 0 14px; font-variant-numeric: tabular-nums; }
+
+    .wheels-wrap { position: relative; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; align-items: stretch; }
+    .wheel-col { min-width: 0; }
+    .wheel-caption { text-align: center; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .1em; margin-bottom: 7px; }
+    .wheel {
+      position: relative;
+      height: var(--wheel-height);
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scroll-snap-type: y mandatory;
+      scrollbar-width: none;
+      -ms-overflow-style: none;
+      border-radius: 15px;
+      outline: none;
+      touch-action: pan-y;
+      background: rgba(0,0,0,.10);
+    }
+    .wheel::-webkit-scrollbar { display: none; }
+    .wheel-list { padding: calc((var(--wheel-height) - var(--item-height)) / 2) 0; }
+    .wheel-item {
+      display: flex;
+      height: var(--item-height);
+      align-items: center;
+      justify-content: center;
+      scroll-snap-align: center;
+      color: var(--muted);
+      opacity: .38;
+      font-size: 20px;
+      font-weight: 520;
+      font-variant-numeric: tabular-nums;
+      transition: opacity .12s ease, color .12s ease, transform .12s ease;
+    }
+    .wheel-item.near { opacity: .68; color: var(--text); }
+    .wheel-item.active { opacity: 1; color: var(--text); font-size: 25px; font-weight: 720; transform: scale(1.02); }
+    .selection-band {
+      position: absolute;
+      pointer-events: none;
+      left: 0; right: 0;
+      top: calc(20px + (var(--wheel-height) - var(--item-height)) / 2);
+      height: var(--item-height);
+      border-radius: 12px;
+      background: rgba(128, 139, 153, .16);
+      border-top: 1px solid rgba(255,255,255,.08);
+      border-bottom: 1px solid rgba(255,255,255,.08);
+    }
+    .wheels-wrap::after {
+      content: "";
+      position: absolute;
+      left: 0; right: 0;
+      top: 20px;
+      height: var(--wheel-height);
+      pointer-events: none;
+      border-radius: 15px;
+      background: linear-gradient(to bottom, var(--surface) 0%, transparent 28%, transparent 72%, var(--surface) 100%);
+      opacity: .63;
+    }
+
+    .hint { margin: 14px 2px 0; text-align: center; color: var(--muted); font-size: 12px; line-height: 1.4; }
+    .save {
+      width: 100%; margin-top: 20px; min-height: 52px;
+      border: 0; border-radius: 15px; background: var(--accent); color: var(--accent-text);
+      font-size: 16px; font-weight: 700; letter-spacing: .01em;
+      box-shadow: 0 8px 24px color-mix(in srgb, var(--accent) 22%, transparent);
+      cursor: pointer; -webkit-tap-highlight-color: transparent;
+    }
+    .save:active { transform: scale(.985); opacity: .9; }
+    .status { min-height: 18px; margin-top: 10px; text-align: center; color: var(--muted); font-size: 12px; }
+    .noscript { padding: 14px; border-radius: 12px; background: var(--surface); color: var(--text); }
+
+    @media (max-height: 610px) {
+      :root { --wheel-height: 192px; --item-height: 40px; }
+      body { padding-top: 14px; }
+      .time-card { margin-top: 16px; padding-top: 14px; }
+      .selected-time { font-size: 34px; margin-bottom: 8px; }
+      .save { margin-top: 12px; }
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <div class="eyebrow">Персональні налаштування</div>
+    <h1>Час доставки</h1>
+    <div class="subtitle">Прокрутіть коліщатка та виберіть, коли щодня отримувати дайджест.</div>
+
+    <section class="time-card" aria-label="Вибір часу">
+      <div class="selected-label">Обраний час</div>
+      <div class="selected-time" id="selectedTime">09:00</div>
+
+      <div class="wheels-wrap">
+        <div class="wheel-col">
+          <div class="wheel-caption">ГОДИНА</div>
+          <div class="wheel" id="hourWheel" role="listbox" aria-label="Година" tabindex="0">
+            <div class="wheel-list" id="hourList"></div>
+          </div>
+        </div>
+        <div class="wheel-col">
+          <div class="wheel-caption">ХВИЛИНИ</div>
+          <div class="wheel" id="minuteWheel" role="listbox" aria-label="Хвилини" tabindex="0">
+            <div class="wheel-list" id="minuteList"></div>
+          </div>
+        </div>
+        <div class="selection-band"></div>
+      </div>
+
+      <div class="hint">24-годинний формат · часовий пояс Europe/Kyiv</div>
+    </section>
+
+    <button class="save" id="saveButton" type="button">Зберегти час</button>
+    <div class="status" id="status" aria-live="polite"></div>
+  </main>
+
+  <script>
+    (() => {
+      const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+      const ITEM_HEIGHT = 48;
+      const selectedTime = document.getElementById('selectedTime');
+      const status = document.getElementById('status');
+      const saveButton = document.getElementById('saveButton');
+      const hourWheel = document.getElementById('hourWheel');
+      const minuteWheel = document.getElementById('minuteWheel');
+      let selectedHour = 9;
+      let selectedMinute = 0;
+      let scrollTimers = new WeakMap();
+
+      function pad(value) { return String(value).padStart(2, '0'); }
+
+      function createItems(container, count) {
+        const fragment = document.createDocumentFragment();
+        for (let value = 0; value < count; value += 1) {
+          const item = document.createElement('div');
+          item.className = 'wheel-item';
+          item.textContent = pad(value);
+          item.dataset.value = String(value);
+          item.setAttribute('role', 'option');
+          fragment.appendChild(item);
+        }
+        container.replaceChildren(fragment);
+      }
+
+      function updateSelection(wheel, value) {
+        const items = wheel.querySelectorAll('.wheel-item');
+        items.forEach((item, index) => {
+          const distance = Math.abs(index - value);
+          item.classList.toggle('active', distance === 0);
+          item.classList.toggle('near', distance === 1);
+          item.setAttribute('aria-selected', distance === 0 ? 'true' : 'false');
+        });
+      }
+
+      function readWheel(wheel, maxValue) {
+        const rawIndex = Math.round(wheel.scrollTop / ITEM_HEIGHT);
+        return Math.max(0, Math.min(maxValue - 1, rawIndex));
+      }
+
+      function updateDisplay() {
+        selectedTime.textContent = `${pad(selectedHour)}:${pad(selectedMinute)}`;
+      }
+
+      function centerWheel(wheel, value) {
+        wheel.scrollTop = value * ITEM_HEIGHT;
+        updateSelection(wheel, value);
+      }
+
+      function attachWheel(wheel, maxValue, onChange) {
+        wheel.addEventListener('scroll', () => {
+          const value = readWheel(wheel, maxValue);
+          updateSelection(wheel, value);
+          onChange(value);
+
+          if (scrollTimers.has(wheel)) clearTimeout(scrollTimers.get(wheel));
+          scrollTimers.set(wheel, setTimeout(() => {
+            const settledValue = readWheel(wheel, maxValue);
+            wheel.scrollTo({ top: settledValue * ITEM_HEIGHT, behavior: 'smooth' });
+            updateSelection(wheel, settledValue);
+            onChange(settledValue);
+          }, 100));
+        }, { passive: true });
+
+        wheel.addEventListener('keydown', (event) => {
+          if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const current = readWheel(wheel, maxValue);
+          let next = current;
+          if (event.key === 'ArrowUp') next -= 1;
+          if (event.key === 'ArrowDown') next += 1;
+          if (event.key === 'PageUp') next -= 5;
+          if (event.key === 'PageDown') next += 5;
+          if (event.key === 'Home') next = 0;
+          if (event.key === 'End') next = maxValue - 1;
+          next = Math.max(0, Math.min(maxValue - 1, next));
+          wheel.scrollTo({ top: next * ITEM_HEIGHT, behavior: 'smooth' });
+        });
+      }
+
+      createItems(document.getElementById('hourList'), 24);
+      createItems(document.getElementById('minuteList'), 60);
+      attachWheel(hourWheel, 24, value => { selectedHour = value; updateDisplay(); });
+      attachWheel(minuteWheel, 60, value => { selectedMinute = value; updateDisplay(); });
+
+      const params = new URLSearchParams(window.location.search);
+      const current = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(params.get('current') || '');
+      if (current) {
+        selectedHour = Number(current[1]);
+        selectedMinute = Number(current[2]);
+      }
+      centerWheel(hourWheel, selectedHour);
+      centerWheel(minuteWheel, selectedMinute);
+      updateDisplay();
+
+      if (tg) {
+        tg.ready();
+        if (typeof tg.expand === 'function') tg.expand();
+        if (typeof tg.setHeaderColor === 'function') tg.setHeaderColor('secondary_bg_color');
+        if (typeof tg.setBackgroundColor === 'function') tg.setBackgroundColor('bg_color');
+      } else {
+        status.textContent = 'Цей вибір потрібно відкрити всередині Telegram.';
+      }
+
+      saveButton.addEventListener('click', () => {
+        if (!tg || typeof tg.sendData !== 'function') {
+          status.textContent = 'Відкрийте мініпрограму через кнопку в Telegram.';
+          return;
+        }
+        const value = `${pad(selectedHour)}:${pad(selectedMinute)}`;
+        saveButton.disabled = true;
+        saveButton.textContent = 'Збереження…';
+        status.textContent = `Зберігаємо ${value}`;
+        tg.sendData(JSON.stringify({ action: 'set_time', time: value }));
+      });
+    })();
+  </script>
+</body>
+</html>
