@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <meta name="color-scheme" content="dark light">
-  <title>Вибір часу доставки</title>
+  <title>Вибір часу надсилання дайджесту</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
     :root {
@@ -32,7 +32,7 @@
 
     .app { width: min(100%, 480px); margin: 0 auto; }
     .eyebrow { color: var(--muted); font-size: 12px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; }
-    h1 { margin: 8px 0 7px; font-size: 25px; line-height: 1.15; font-weight: 750; letter-spacing: -.035em; }
+    h1 { margin: 8px 0 7px; font-size: clamp(21px, 5.4vw, 25px); line-height: 1.16; font-weight: 750; letter-spacing: -.035em; }
     .subtitle { color: var(--muted); font-size: 14px; line-height: 1.45; }
 
     .time-card {
@@ -60,7 +60,14 @@
       border-radius: 15px;
       outline: none;
       touch-action: pan-y;
+      cursor: grab;
       background: rgba(0,0,0,.10);
+    }
+    .wheel.dragging {
+      cursor: grabbing;
+      scroll-snap-type: none;
+      user-select: none;
+      -webkit-user-select: none;
     }
     .wheel::-webkit-scrollbar { display: none; }
     .wheel-list { padding: calc((var(--wheel-height) - var(--item-height)) / 2) 0; }
@@ -126,8 +133,8 @@
 <body>
   <main class="app">
     <div class="eyebrow">Персональні налаштування</div>
-    <h1>Час доставки</h1>
-    <div class="subtitle">Прокрутіть коліщатка та виберіть, коли щодня отримувати дайджест.</div>
+    <h1>Виберіть час надсилання щоденного дайджесту</h1>
+    <div class="subtitle">Оберіть час, у який бот щодня надсилатиме вам дайджест.</div>
 
     <section class="time-card" aria-label="Вибір часу">
       <div class="selected-label">Обраний час</div>
@@ -149,7 +156,8 @@
         <div class="selection-band"></div>
       </div>
 
-      <div class="hint">24-годинний формат · часовий пояс Europe/Kyiv</div>
+      <div class="hint">Години: 01 → … → 24 → 01 · 24 відповідає 00-й годині · Europe/Kyiv</div>
+    <div class="hint">На комп’ютері затисніть ліву кнопку миші та перетягуйте коліщатко вгору або вниз. Також можна вибирати значення стрілками ↑ та ↓ після натискання на потрібне коліщатко.</div>
     </section>
 
     <button class="save" id="saveButton" type="button">Зберегти час</button>
@@ -160,98 +168,291 @@
     (() => {
       const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
       const ITEM_HEIGHT = 48;
+      const HOUR_WHEEL_THRESHOLD = 55;
+      const HOUR_WHEEL_COOLDOWN_MS = 140;
+      // Minute wheel reacts faster than the hour wheel, while keeping
+      // each physical wheel notch predictable (up to two minute steps).
+      const MINUTE_WHEEL_THRESHOLD = 35;
+      const MINUTE_WHEEL_COOLDOWN_MS = 45;
+      const MINUTE_WHEEL_MAX_STEPS = 2;
+      const HOUR_WHEEL_CYCLES = 9;
+      const HOUR_WHEEL_CENTER_CYCLE = Math.floor(HOUR_WHEEL_CYCLES / 2);
+      const MINUTE_WHEEL_CYCLES = 9;
+      const MINUTE_WHEEL_CENTER_CYCLE = Math.floor(MINUTE_WHEEL_CYCLES / 2);
+      const DRAG_SETTLE_DELAY_MS = 150;
       const selectedTime = document.getElementById('selectedTime');
       const status = document.getElementById('status');
       const saveButton = document.getElementById('saveButton');
       const hourWheel = document.getElementById('hourWheel');
       const minuteWheel = document.getElementById('minuteWheel');
       let selectedHour = 9;
-      let selectedMinute = 0;
-      let scrollTimers = new WeakMap();
+      let selectedMinute = 30;
+      const scrollTimers = new WeakMap();
+      const wheelStates = new WeakMap();
 
       function pad(value) { return String(value).padStart(2, '0'); }
 
-      function createItems(container, count) {
+      function createItems(container, count, cycles = 1, valueOffset = 0) {
         const fragment = document.createDocumentFragment();
-        for (let value = 0; value < count; value += 1) {
+        const totalItems = count * cycles;
+        for (let index = 0; index < totalItems; index += 1) {
+          const value = (index % count) + valueOffset;
           const item = document.createElement('div');
           item.className = 'wheel-item';
           item.textContent = pad(value);
           item.dataset.value = String(value);
+          item.dataset.index = String(index);
           item.setAttribute('role', 'option');
           fragment.appendChild(item);
         }
         container.replaceChildren(fragment);
       }
 
-      function updateSelection(wheel, value) {
+      function updateSelection(wheel, selectedIndex) {
         const items = wheel.querySelectorAll('.wheel-item');
         items.forEach((item, index) => {
-          const distance = Math.abs(index - value);
+          const distance = Math.abs(index - selectedIndex);
           item.classList.toggle('active', distance === 0);
           item.classList.toggle('near', distance === 1);
           item.setAttribute('aria-selected', distance === 0 ? 'true' : 'false');
         });
       }
 
-      function readWheel(wheel, maxValue) {
+      function readWheelIndex(wheel) {
+        const items = wheel.querySelectorAll('.wheel-item');
         const rawIndex = Math.round(wheel.scrollTop / ITEM_HEIGHT);
-        return Math.max(0, Math.min(maxValue - 1, rawIndex));
+        return Math.max(0, Math.min(items.length - 1, rawIndex));
       }
 
       function updateDisplay() {
         selectedTime.textContent = `${pad(selectedHour)}:${pad(selectedMinute)}`;
       }
 
-      function centerWheel(wheel, value) {
-        wheel.scrollTop = value * ITEM_HEIGHT;
-        updateSelection(wheel, value);
+      function centerWheel(wheel, index) {
+        wheel.scrollTop = index * ITEM_HEIGHT;
+        updateSelection(wheel, index);
       }
 
-      function attachWheel(wheel, maxValue, onChange) {
-        wheel.addEventListener('scroll', () => {
-          const value = readWheel(wheel, maxValue);
-          updateSelection(wheel, value);
-          onChange(value);
+      function attachWheel(wheel, maxValue, onChange, options = {}) {
+        const state = {
+          targetIndex: null,
+          accumulatedDelta: 0,
+          lastDirection: 0,
+          nextMouseStepAt: 0,
+          isDragging: false,
+          dragPointerId: null,
+          dragStartY: 0,
+          dragStartScrollTop: 0,
+        };
+        const wheelThreshold = options.wheelThreshold ?? HOUR_WHEEL_THRESHOLD;
+        const wheelCooldown = options.wheelCooldown ?? HOUR_WHEEL_COOLDOWN_MS;
+        const dragSensitivity = options.dragSensitivity ?? 1;
+        const cyclic = options.cyclic === true;
+        const maxStepsPerEvent = options.maxStepsPerEvent ?? 1;
+        const centerCycle = options.centerCycle ?? 0;
+        const valueOffset = options.valueOffset ?? 0;
+        const totalItems = wheel.querySelectorAll('.wheel-item').length;
+        const cycleSize = maxValue;
+        const lowerRecenterBound = cyclic ? cycleSize * 2 : 0;
+        const upperRecenterBound = cyclic ? totalItems - cycleSize * 2 : totalItems - 1;
+        wheelStates.set(wheel, state);
 
+        function cyclePosition(index) {
+          return ((index % maxValue) + maxValue) % maxValue;
+        }
+
+        function logicalValue(index) {
+          return cyclePosition(index) + valueOffset;
+        }
+
+        // Reposition the physical scroll offset by whole cycles. The visible
+        // values remain identical, so the user experiences a continuous wheel.
+        function recenteredIndex(index) {
+          if (!cyclic) return Math.max(0, Math.min(totalItems - 1, index));
+          if (index < lowerRecenterBound || index >= upperRecenterBound) {
+            const value = logicalValue(index);
+            return centerCycle * cycleSize + cyclePosition(index);
+          }
+          return index;
+        }
+
+        function currentIndex() {
+          return state.targetIndex === null ? readWheelIndex(wheel) : state.targetIndex;
+        }
+
+        function moveTo(index, behavior = 'smooth') {
+          const adjustedIndex = cyclic ? recenteredIndex(index) : index;
+          const wasRecentered = cyclic && adjustedIndex !== index;
+          const nextIndex = cyclic
+            ? adjustedIndex
+            : Math.max(0, Math.min(maxValue - 1, index));
+          state.targetIndex = nextIndex;
+          // When crossing the end of the repeated list, jump between identical
+          // copies instantly instead of animating through an entire extra cycle.
+          wheel.scrollTo({
+            top: nextIndex * ITEM_HEIGHT,
+            behavior: wasRecentered ? 'auto' : behavior,
+          });
+          updateSelection(wheel, nextIndex);
+          onChange(cyclic ? logicalValue(nextIndex) : nextIndex);
+        }
+
+        function scheduleSettle(delay = 120) {
           if (scrollTimers.has(wheel)) clearTimeout(scrollTimers.get(wheel));
           scrollTimers.set(wheel, setTimeout(() => {
-            const settledValue = readWheel(wheel, maxValue);
-            wheel.scrollTo({ top: settledValue * ITEM_HEIGHT, behavior: 'smooth' });
-            updateSelection(wheel, settledValue);
-            onChange(settledValue);
-          }, 100));
+            if (state.isDragging) return;
+            let settledIndex = readWheelIndex(wheel);
+            const adjustedIndex = recenteredIndex(settledIndex);
+            if (adjustedIndex !== settledIndex) {
+              const shift = (adjustedIndex - settledIndex) * ITEM_HEIGHT;
+              wheel.scrollTop += shift;
+              settledIndex = adjustedIndex;
+            }
+            state.targetIndex = settledIndex;
+            wheel.scrollTo({ top: settledIndex * ITEM_HEIGHT, behavior: 'auto' });
+            updateSelection(wheel, settledIndex);
+            onChange(cyclic ? logicalValue(settledIndex) : settledIndex);
+          }, delay));
+        }
+
+        wheel.addEventListener('scroll', () => {
+          let index = readWheelIndex(wheel);
+          const adjustedIndex = recenteredIndex(index);
+          if (adjustedIndex !== index) {
+            const shift = (adjustedIndex - index) * ITEM_HEIGHT;
+            wheel.scrollTop += shift;
+            if (state.isDragging) state.dragStartScrollTop += shift;
+            index = adjustedIndex;
+          }
+          state.targetIndex = index;
+          updateSelection(wheel, index);
+          onChange(cyclic ? logicalValue(index) : index);
+          if (!state.isDragging) scheduleSettle();
         }, { passive: true });
+
+        // Mouse-wheel navigation: minute values respond a little faster than hours.
+        wheel.addEventListener('wheel', (event) => {
+          event.preventDefault();
+          if (state.isDragging) return;
+          const modeMultiplier = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? wheel.clientHeight : 1;
+          const delta = event.deltaY * modeMultiplier;
+          if (!delta) return;
+
+          const direction = Math.sign(delta);
+          if (state.lastDirection && direction !== state.lastDirection) {
+            state.accumulatedDelta = 0;
+          }
+          state.lastDirection = direction;
+
+          const now = performance.now();
+          // Keep input received during the short cooldown, but cap the backlog
+          // so a long/fast gesture cannot cause a delayed burst of jumps.
+          state.accumulatedDelta = Math.min(
+            state.accumulatedDelta + Math.abs(delta),
+            wheelThreshold * maxStepsPerEvent,
+          );
+          if (now < state.nextMouseStepAt) return;
+          if (state.accumulatedDelta < wheelThreshold) return;
+
+          const availableSteps = Math.floor(state.accumulatedDelta / wheelThreshold);
+          const steps = Math.min(maxStepsPerEvent, availableSteps);
+          if (steps < 1) return;
+
+          state.accumulatedDelta -= steps * wheelThreshold;
+          const current = currentIndex();
+          moveTo(current + direction * steps);
+          state.nextMouseStepAt = now + wheelCooldown;
+        }, { passive: false });
+
+        // Desktop mouse interaction: hold the left button and drag the wheel.
+        // Pointer capture keeps the gesture active even if the cursor leaves the wheel.
+        function finishDrag() {
+          if (!state.isDragging) return;
+          state.isDragging = false;
+          state.dragPointerId = null;
+          wheel.classList.remove('dragging');
+          scheduleSettle(DRAG_SETTLE_DELAY_MS);
+        }
+
+        wheel.addEventListener('pointerdown', (event) => {
+          if (event.pointerType !== 'mouse' || event.button !== 0) return;
+          event.preventDefault();
+          state.isDragging = true;
+          state.dragPointerId = event.pointerId;
+          state.targetIndex = readWheelIndex(wheel);
+          state.dragStartY = event.clientY;
+          state.dragStartScrollTop = wheel.scrollTop;
+          if (scrollTimers.has(wheel)) clearTimeout(scrollTimers.get(wheel));
+          wheel.classList.add('dragging');
+          try { wheel.setPointerCapture(event.pointerId); } catch (_) { /* Capture may be unavailable in older clients. */ }
+        });
+
+        wheel.addEventListener('pointermove', (event) => {
+          if (!state.isDragging || event.pointerId !== state.dragPointerId) return;
+          event.preventDefault();
+          const distance = state.dragStartY - event.clientY;
+          wheel.scrollTop = state.dragStartScrollTop + distance * dragSensitivity;
+        });
+
+        wheel.addEventListener('pointerup', (event) => {
+          if (event.pointerId !== state.dragPointerId) return;
+          finishDrag();
+        });
+        wheel.addEventListener('pointercancel', finishDrag);
+        wheel.addEventListener('lostpointercapture', finishDrag);
 
         wheel.addEventListener('keydown', (event) => {
           if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End'].includes(event.key)) return;
           event.preventDefault();
-          const current = readWheel(wheel, maxValue);
+          const current = currentIndex();
           let next = current;
           if (event.key === 'ArrowUp') next -= 1;
           if (event.key === 'ArrowDown') next += 1;
           if (event.key === 'PageUp') next -= 5;
           if (event.key === 'PageDown') next += 5;
-          if (event.key === 'Home') next = 0;
-          if (event.key === 'End') next = maxValue - 1;
-          next = Math.max(0, Math.min(maxValue - 1, next));
-          wheel.scrollTo({ top: next * ITEM_HEIGHT, behavior: 'smooth' });
+          if (event.key === 'Home') next = cyclic ? centerCycle * cycleSize : 0;
+          if (event.key === 'End') next = cyclic
+            ? centerCycle * cycleSize + maxValue - 1
+            : maxValue - 1;
+          moveTo(next);
         });
       }
 
-      createItems(document.getElementById('hourList'), 24);
-      createItems(document.getElementById('minuteList'), 60);
-      attachWheel(hourWheel, 24, value => { selectedHour = value; updateDisplay(); });
-      attachWheel(minuteWheel, 60, value => { selectedMinute = value; updateDisplay(); });
+      // Repeated hour cycles create a seamless 01–24–01 wheel.
+      // The displayed value 24 maps to 00 when forming the actual 24-hour time.
+      createItems(document.getElementById('hourList'), 24, HOUR_WHEEL_CYCLES, 1);
+      // Repeated minute cycles create a seamless 00–59–00 wheel.
+      createItems(document.getElementById('minuteList'), 60, MINUTE_WHEEL_CYCLES);
+      attachWheel(hourWheel, 24, value => { selectedHour = value % 24; updateDisplay(); }, {
+        wheelThreshold: HOUR_WHEEL_THRESHOLD,
+        wheelCooldown: HOUR_WHEEL_COOLDOWN_MS,
+        dragSensitivity: 1,
+        cyclic: true,
+        centerCycle: HOUR_WHEEL_CENTER_CYCLE,
+        valueOffset: 1,
+      });
+      attachWheel(minuteWheel, 60, value => { selectedMinute = value; updateDisplay(); }, {
+        wheelThreshold: MINUTE_WHEEL_THRESHOLD,
+        wheelCooldown: MINUTE_WHEEL_COOLDOWN_MS,
+        maxStepsPerEvent: MINUTE_WHEEL_MAX_STEPS,
+        dragSensitivity: 1.12,
+        cyclic: true,
+        centerCycle: MINUTE_WHEEL_CENTER_CYCLE,
+      });
 
       const params = new URLSearchParams(window.location.search);
       const current = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(params.get('current') || '');
       if (current) {
         selectedHour = Number(current[1]);
-        selectedMinute = Number(current[2]);
       }
-      centerWheel(hourWheel, selectedHour);
-      centerWheel(minuteWheel, selectedMinute);
+      // Start the minute wheel at 30 by default, giving the user equal room
+      // to scroll toward 00 or 59. The saved minute is intentionally not preselected.
+      const selectedHourWheelValue = selectedHour === 0 ? 24 : selectedHour;
+      centerWheel(
+        hourWheel,
+        HOUR_WHEEL_CENTER_CYCLE * 24 + selectedHourWheelValue - 1,
+      );
+      centerWheel(minuteWheel, MINUTE_WHEEL_CENTER_CYCLE * 60 + selectedMinute);
       updateDisplay();
 
       if (tg) {
