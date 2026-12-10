@@ -169,7 +169,10 @@
   <script>
     (() => {
       const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
-      const ITEM_HEIGHT = 48;
+      // The wheel row height is responsive: Telegram Desktop can render a shorter viewport
+      // than a regular browser, activating the compact CSS layout (40px rows).
+      // Measure the real row height after WebApp expansion instead of assuming 48px.
+      let ITEM_HEIGHT = 48;
       const HOUR_WHEEL_THRESHOLD = 55;
       const HOUR_WHEEL_COOLDOWN_MS = 140;
       // Minute wheel reacts faster than the hour wheel, while keeping
@@ -253,7 +256,19 @@
         selectedTime.textContent = `${pad(selectedHour)}:${pad(selectedMinute)}`;
       }
 
+      function refreshItemHeight() {
+        const firstItem = hourWheel.querySelector('.wheel-item');
+        if (!firstItem) return ITEM_HEIGHT;
+        const measuredHeight = firstItem.getBoundingClientRect().height;
+        if (Number.isFinite(measuredHeight) && measuredHeight > 0) {
+          ITEM_HEIGHT = measuredHeight;
+        }
+        return ITEM_HEIGHT;
+      }
+
       function centerWheel(wheel, index) {
+        const timer = scrollTimers.get(wheel);
+        if (timer) clearTimeout(timer);
         wheel.scrollTop = index * ITEM_HEIGHT;
         updateSelection(wheel, index);
       }
@@ -496,22 +511,41 @@
       }
       // Start the minute wheel at 30 by default, giving the user equal room
       // to scroll toward 00 or 59. The saved minute is intentionally not preselected.
-      const selectedHourWheelValue = selectedHour === 0 ? 24 : selectedHour;
-      centerWheel(
-        hourWheel,
-        HOUR_WHEEL_CENTER_CYCLE * 24 + selectedHourWheelValue - 1,
-      );
-      centerWheel(minuteWheel, MINUTE_WHEEL_CENTER_CYCLE * 60 + selectedMinute);
-      updateDisplay();
+      // Telegram Desktop may change the WebView height after expand(), which can
+      // switch CSS from 48px rows to 40px rows. Wait until layout settles, measure
+      // the actual row height, and only then position both wheels.
+      function positionWheels() {
+        refreshItemHeight();
+        const selectedHourWheelValue = selectedHour === 0 ? 24 : selectedHour;
+        centerWheel(
+          hourWheel,
+          HOUR_WHEEL_CENTER_CYCLE * 24 + selectedHourWheelValue - 1,
+        );
+        centerWheel(minuteWheel, MINUTE_WHEEL_CENTER_CYCLE * 60 + selectedMinute);
+        updateDisplay();
+      }
+
+      function scheduleWheelPosition() {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(positionWheels);
+        });
+      }
 
       if (tg) {
         tg.ready();
         if (typeof tg.expand === 'function') tg.expand();
         if (typeof tg.setHeaderColor === 'function') tg.setHeaderColor('secondary_bg_color');
         if (typeof tg.setBackgroundColor === 'function') tg.setBackgroundColor('bg_color');
+        // Telegram Desktop can report its final viewport size after the first render.
+        if (typeof tg.onEvent === 'function') {
+          tg.onEvent('viewportChanged', scheduleWheelPosition);
+        }
       } else {
         status.textContent = 'Цей вибір потрібно відкрити всередині Telegram.';
       }
+
+      scheduleWheelPosition();
+      window.addEventListener('resize', scheduleWheelPosition, { passive: true });
 
       saveButton.addEventListener('click', () => {
         if (!tg || typeof tg.sendData !== 'function') {
