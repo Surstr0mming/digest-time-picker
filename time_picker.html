@@ -175,11 +175,10 @@
       let ITEM_HEIGHT = 48;
       const HOUR_WHEEL_THRESHOLD = 55;
       const HOUR_WHEEL_COOLDOWN_MS = 140;
-      // Minute wheel reacts faster than the hour wheel, while keeping
-      // each physical wheel notch predictable (up to two minute steps).
+      // Minute wheel reacts faster than the hour wheel, but every accepted
+      // mouse-wheel action moves exactly one minute to prevent skipped values.
       const MINUTE_WHEEL_THRESHOLD = 35;
       const MINUTE_WHEEL_COOLDOWN_MS = 45;
-      const MINUTE_WHEEL_MAX_STEPS = 2;
       const HOUR_WHEEL_CYCLES = 5;
       const HOUR_WHEEL_CENTER_CYCLE = Math.floor(HOUR_WHEEL_CYCLES / 2);
       const MINUTE_WHEEL_CYCLES = 5;
@@ -498,7 +497,7 @@
       const minuteController = attachWheel(minuteWheel, 60, value => { selectedMinute = value; updateDisplay(); }, {
         wheelThreshold: MINUTE_WHEEL_THRESHOLD,
         wheelCooldown: MINUTE_WHEEL_COOLDOWN_MS,
-        maxStepsPerEvent: MINUTE_WHEEL_MAX_STEPS,
+        maxStepsPerEvent: 1,
         dragSensitivity: 1.12,
         cyclic: true,
         centerCycle: MINUTE_WHEEL_CENTER_CYCLE,
